@@ -1,0 +1,208 @@
+const KEY = 'plushhunt.v1';
+const STARTERS = ['Bashful Beige Bunny','Bashful Black & Cream Puppy','Bartholomew Bear','Fuddlewuddle Lion',
+  'Smudge Elephant','Amuseables Avocado','Amuseables Croissant','Amuseables Toast'];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const fresh = () => ({ items: STARTERS.map(name => ({ id: uid(), name, photo: '', hunting: false, owned: false, checked: '' })), stores: [], sightings: [] });
+let db;
+try { db = JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { db = fresh(); }
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(db)); return true; }
+  catch { alert('Could not save: storage is full. Remove some photos.'); return false; }
+}
+save();
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const day = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const item = id => db.items.find(i => i.id === id);
+const store = id => db.stores.find(s => s.id === id);
+const pic = i => i.photo ? `<img class="pic" src="${esc(i.photo)}" alt="">` : '<div class="pic">🧸</div>';
+const meters = (a, b) => {
+  const r = x => x * Math.PI / 180;
+  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lon - a.lon) / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(h));
+};
+const miles = m => (m / 1609.34).toFixed(1) + ' mi';
+
+const getPosition = () => new Promise((ok, no) => {
+  if (!navigator.geolocation) return no(new Error('no location'));
+  navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lon: p.coords.longitude }), no,
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+});
+
+// Shops within 150 m, from OpenStreetMap. Stores you have saved before are always included.
+async function nearbyStores(here) {
+  const q = `[out:json][timeout:15];nwr(around:150,${here.lat},${here.lon})[shop][name];out center 30;`;
+  let found = [], failed = false;
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }) });
+    if (!res.ok) throw new Error(res.status);
+    found = (await res.json()).elements.map(e => ({
+      id: 'osm' + e.type[0] + e.id, name: e.tags.name,
+      lat: e.lat ?? e.center.lat, lon: e.lon ?? e.center.lon,
+      phone: e.tags.phone || e.tags['contact:phone'] || ''
+    }));
+  } catch { failed = true; }
+  const saved = db.stores.filter(s => s.lat != null && meters(here, s) < 250);
+  const all = [...saved, ...found.filter(f => !saved.some(s => s.id === f.id))];
+  all.sort((a, b) => meters(here, a) - meters(here, b));
+  return { list: all, failed };
+}
+
+const views = {
+  browse() {
+    $('#view').innerHTML = `<input id="q" type="search" placeholder="Search your plushies">
+      <div class="grid" id="list"></div>
+      <h2>Add a plush</h2><input id="new" placeholder="Name"><button id="add">Add</button>`;
+    const draw = () => {
+      const q = $('#q').value.toLowerCase();
+      const hits = db.items.filter(i => i.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+      $('#list').innerHTML = hits.map(i => `<a class="card" href="#item/${i.id}">${pic(i)}<div>${esc(i.name)}</div>
+        ${i.owned ? '<span class="tag">Owned</span>' : i.hunting ? '<span class="tag">Hunting</span>' : ''}</a>`).join('') || '<p class="mute">No match. Add it below.</p>';
+    };
+    $('#q').oninput = draw; draw();
+    $('#add').onclick = () => {
+      const name = $('#new').value.trim(); if (!name) return;
+      const i = { id: uid(), name, photo: '', hunting: false, owned: false, checked: '' };
+      db.items.push(i); if (save()) location.hash = 'item/' + i.id;
+    };
+  },
+
+  item(id) {
+    const i = item(id); if (!i) return location.hash = 'browse';
+    const seen = db.sightings.filter(s => s.item === id).sort((a, b) => b.at - a.at);
+    const web = (site, label) => `<a class="btn plain" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(`site:${site} jellycat ${i.name}`)}">${label}</a>`;
+    $('#view').innerHTML = `${pic(i)}<h2>${esc(i.name)}</h2>
+      <label>Add or change photo<input id="photo" type="file" accept="image/*"></label>
+      <button id="hunt" class="${i.hunting ? 'plain' : ''}">${i.hunting ? 'Stop hunting' : 'Hunt for this'}</button>
+      <button id="own" class="plain">${i.owned ? 'Not in my collection' : 'I own this'}</button>
+      <a class="btn" href="#found/${i.id}">I see it in a store</a>
+      <h2>Where you've seen it</h2>${seen.map(sightingCard).join('') || '<p class="mute">Nowhere yet.</p>'}
+      <h2>Check online</h2>${web('us.jellycat.com', 'Jellycat')}${web('nordstrom.com', 'Nordstrom')}${web('barnesandnoble.com', 'Barnes & Noble')}
+      <button id="del" class="plain">Delete this plush</button>`;
+    $('#hunt').onclick = () => { i.hunting = !i.hunting; if (i.hunting) i.owned = false; save(); render(); };
+    $('#own').onclick = () => { i.owned = !i.owned; if (i.owned) i.hunting = false; save(); render(); };
+    $('#photo').onchange = async e => {
+      const file = e.target.files[0]; if (!file) return;
+      try {
+        const bmp = await createImageBitmap(file), k = Math.min(1, 500 / Math.max(bmp.width, bmp.height));
+        const c = document.createElement('canvas'); c.width = bmp.width * k; c.height = bmp.height * k;
+        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+        const old = i.photo; i.photo = c.toDataURL('image/jpeg', .75);
+        if (!save()) i.photo = old;
+        render();
+      } catch { alert('That file could not be read as a picture.'); }
+    };
+    $('#del').onclick = () => {
+      if (!confirm(`Delete ${i.name} and its sightings?`)) return;
+      db.items = db.items.filter(x => x !== i); db.sightings = db.sightings.filter(s => s.item !== id); save(); location.hash = 'browse';
+    };
+  },
+
+  hunt() {
+    const list = db.items.filter(i => i.hunting).sort((a, b) => (a.checked || 0) - (b.checked || 0));
+    $('#view').innerHTML = list.map(i => `<div class="card"><a class="card" href="#item/${i.id}">${esc(i.name)}
+      <div class="mute">${i.checked ? 'Last checked ' + day(i.checked) : 'Not checked yet'}</div></a>
+      <button class="plain" data-check="${i.id}">I checked today</button></div>`).join('')
+      || '<p class="mute">Nothing on your hunt list. Open a plush in Browse and tap “Hunt for this”.</p>';
+    document.querySelectorAll('[data-check]').forEach(b => b.onclick = () => { item(b.dataset.check).checked = Date.now(); save(); render(); });
+  },
+
+  found(preset) {
+    let choices = [], here = null;
+    const opts = [...db.items].sort((a, b) => a.name.localeCompare(b.name))
+      .map(i => `<option value="${i.id}" ${i.id === preset ? 'selected' : ''}>${esc(i.name)}</option>`).join('');
+    $('#view').innerHTML = `<label>Plush<select id="what">${opts}</select></label>
+      <p class="mute" id="status">Finding your location…</p>
+      <label>Store<select id="where"><option value="">Type the name below</option></select></label>
+      <input id="typed" placeholder="Store name">
+      <label>Note<textarea id="note" placeholder="Price, how many, which shelf"></textarea></label>
+      <button id="ok">Save sighting</button><button id="retry" class="plain">Find my location again</button>`;
+    const where = $('#where'), status = $('#status');
+    async function locate() {
+      status.textContent = 'Finding your location…';
+      try { here = await getPosition(); }
+      catch { if (status.isConnected) status.textContent = 'Location is unavailable. Type the store name.'; return; }
+      const { list, failed } = await nearbyStores(here);
+      if (!status.isConnected) return;
+      choices = list;
+      where.innerHTML = list.map((s, n) => `<option value="${n}">${esc(s.name)} (${Math.round(meters(here, s))} m)</option>`).join('')
+        + '<option value="">Somewhere else (type it)</option>';
+      status.textContent = list.length ? 'Check that the store below is right.'
+        : failed ? 'Store lookup failed. Type the store name.' : 'No mapped store here. Type its name and it will be remembered.';
+    }
+    $('#retry').onclick = locate; locate();
+    $('#ok').onclick = () => {
+      const typed = $('#typed').value.trim();
+      let s = typed ? db.stores.find(x => x.name.toLowerCase() === typed.toLowerCase() && (!here || x.lat == null || meters(here, x) < 250))
+        : choices[where.value === '' ? -1 : where.value];
+      if (!s && typed) s = { id: uid(), name: typed, lat: here?.lat ?? null, lon: here?.lon ?? null, phone: '' };
+      if (!s) return alert('Pick a store or type its name.');
+      if (!$('#what').value) return alert('Add a plush in Browse first.');
+      if (!store(s.id)) db.stores.push(s);
+      const i = item($('#what').value); i.checked = Date.now();
+      db.sightings.push({ id: uid(), item: i.id, store: s.id, at: Date.now(), note: $('#note').value.trim() });
+      if (save()) location.hash = 'item/' + i.id;
+    };
+  },
+
+  log() {
+    const list = [...db.sightings].sort((a, b) => b.at - a.at);
+    $('#view').innerHTML = `<h2>Sightings</h2>${list.map(sightingCard).join('') || '<p class="mute">No sightings yet. Tap “+ Found” in a store.</p>'}
+      <h2>Your stores</h2>${db.stores.map(s => `<div class="card">${esc(s.name)}${storeLinks(s)}</div>`).join('') || '<p class="mute">Stores are saved when you log a find.</p>'}`;
+    document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+      if (confirm('Delete this sighting?')) { db.sightings = db.sightings.filter(s => s.id !== b.dataset.del); save(); render(); }
+    });
+  },
+
+  more() {
+    const link = (url, label) => `<a class="btn plain" target="_blank" rel="noopener" href="${url}">${label}</a>`;
+    $('#view').innerHTML = `<h2>Online restock alerts</h2>
+      ${link('https://jellyrestock.app/', 'Plushy')}${link('https://www.typa.app/brands/jellycat', 'TYPA')}
+      <h2>Jellycat</h2>${link('https://us.jellycat.com/', 'Official US shop')}
+      ${link('https://www.google.com/search?q=site%3Aus.jellycat.com+stockists', 'Find official stockists')}
+      ${link('https://www.google.com/search?q=jellycat+official+care+instructions', 'Cleaning and care')}
+      ${link('https://www.google.com/maps/search/jellycat+stockist+near+me', 'Shops near me on a map')}
+      <h2>Backup</h2><p class="mute">Your list is stored only on this phone. Save a backup now and then.</p>
+      <button id="out">Save backup file</button><label>Restore from backup<input id="in" type="file" accept=".json"></label>
+      <p class="mute">Unofficial personal app, not connected to Jellycat. Store data © OpenStreetMap contributors. Finding your store sends your location to OpenStreetMap's Overpass service.</p>`;
+    $('#out').onclick = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(db)], { type: 'application/json' }));
+      a.download = 'plush-hunt-backup.json'; a.click();
+    };
+    $('#in').onchange = async e => {
+      try {
+        const data = JSON.parse(await e.target.files[0].text());
+        const ok = [data.items, data.stores, data.sightings].every(Array.isArray)
+          && [...data.items, ...data.stores, ...data.sightings].every(x => /^\w+$/.test(x.id));
+        if (!ok) throw new Error('bad file');
+        if (confirm('Replace everything on this phone with the backup?')) { db = data; save(); location.hash = 'browse'; }
+      } catch { alert('That is not a Plush Hunt backup.'); }
+    };
+  }
+};
+
+function storeLinks(s) {
+  const map = s.lat != null ? `${s.lat},${s.lon}` : s.name;
+  return `<div class="mute"><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(map)}">Map</a>
+    ${s.phone ? ` · <a href="tel:${esc(s.phone)}">${esc(s.phone)}</a>` : ''}</div>`;
+}
+function sightingCard(x) {
+  const s = store(x.store), i = item(x.item);
+  if (!s || !i) return '';
+  const del = location.hash === '#log' ? `<button class="plain" data-del="${x.id}">Delete</button>` : '';
+  return `<div class="card"><strong>${esc(i.name)}</strong><div>${esc(s.name)}, ${day(x.at)}</div>
+    ${x.note ? `<div class="mute">${esc(x.note)}</div>` : ''}${storeLinks(s)}${del}</div>`;
+}
+
+function render() {
+  const [name, arg] = location.hash.slice(1).split('/');
+  const view = views[name] ? name : 'browse';
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + view));
+  views[view](arg);
+}
+addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+render();
+navigator.storage?.persist?.();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

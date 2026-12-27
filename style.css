@@ -17,3 +17,4 @@ nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);b
 nav a{flex:1;text-align:center;padding:18px 0;color:var(--mute);text-decoration:none;font-size:14px}
 nav a.on{color:var(--accent);font-weight:700}nav a.big{background:var(--accent);color:var(--on);font-weight:700}
 .tag{display:inline-block}.tag.good{background:var(--accent);color:var(--on)}.tag.gone{border-color:#b5523b;color:#b5523b}
+.pastebox{border:1px dashed var(--line);border-radius:10px;padding:11px;margin:4px 0;color:var(--mute);text-align:center}

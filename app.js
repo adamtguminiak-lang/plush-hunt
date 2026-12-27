@@ -103,16 +103,46 @@ async function setPhoto(i, file) {
   } catch { alert('That could not be read as a picture.'); }
 }
 
+// Phones put different things on the clipboard for "Copy": the picture itself, its address, or a bit of web page.
+function addressIn(text, html) {
+  const fromHtml = html && new DOMParser().parseFromString(html, 'text/html').querySelector('img')?.getAttribute('src');
+  return [fromHtml, text].map(t => (t || '').trim()).find(t => /^(https:\/\/|data:image\/)\S+$/i.test(t)) || '';
+}
+async function usePasted(i, blob, text, html, kinds) {
+  if (blob) return setPhoto(i, blob);
+  const url = addressIn(text, html);
+  if (!url) return alert(`No picture was found in what you copied (${kinds.join(', ') || 'nothing'}). Save the picture and use “Choose File” instead.`);
+  if (url.startsWith('data:')) return setPhoto(i, await (await fetch(url)).blob());
+  const test = new Image();
+  test.onload = () => { const old = i.photo; i.photo = url; if (!save()) i.photo = old; render(); };
+  test.onerror = () => alert('You copied a web address, but it does not show a picture. Save the picture and use “Choose File” instead.');
+  test.src = url;
+}
 async function pastePhoto(i) {
-  let blob;
+  let blob, text = '', html = ''; const kinds = [];
   try {
     for (const entry of await navigator.clipboard.read()) {
-      const type = entry.types.find(t => t.startsWith('image/'));
-      if (type) { blob = await entry.getType(type); break; }
+      for (const type of entry.types) {
+        kinds.push(type);
+        const data = await entry.getType(type);
+        if (type.startsWith('image/')) blob ||= data;
+        else if (type === 'text/html') html ||= await data.text();
+        else if (type.startsWith('text/')) text ||= await data.text();
+      }
     }
-  } catch { return alert('The phone did not allow pasting. Save the picture and use “Choose File” instead.'); }
-  if (!blob) return alert('No picture was copied. In the picture search, press and hold a picture, then tap Copy.');
-  setPhoto(i, blob);
+  } catch { return alert('The phone did not allow pasting. Try the box under the button, or save the picture and use “Choose File”.'); }
+  return usePasted(i, blob, text, html, kinds);
+}
+// A box you can press and hold to paste, for phones where the button finds nothing.
+const pasteBox = '<div id="box" class="pastebox" contenteditable="true" inputmode="none">Or press and hold here, then tap Paste</div>';
+function watchBox(i) {
+  $('#box').onpaste = e => {
+    e.preventDefault();
+    const data = e.clipboardData;
+    const file = [...data.files].find(f => f.type.startsWith('image/'));
+    usePasted(i, file, data.getData('text/plain'), data.getData('text/html'), [...data.types]);
+  };
+  $('#box').onbeforeinput = e => e.preventDefault();
 }
 
 const pictureSearch = name => `https://www.google.com/search?tbm=isch&q=${encodeURIComponent('jellycat ' + name)}`;
@@ -159,10 +189,11 @@ const views = {
     $('#view').innerHTML = `<p class="mute">${missing.length} still need a picture</p><h2>${esc(i.name)}</h2>
       ${i.hunting ? '<span class="tag">Hunting</span>' : i.owned ? '<span class="tag">Owned</span>' : ''}
       <a class="btn" target="_blank" rel="noopener" href="${pictureSearch(i.name)}">1. See pictures</a>
-      <button id="paste">2. Paste copied picture</button>
+      <button id="paste">2. Paste copied picture</button>${pasteBox}
       <label>Or choose a saved photo<input id="photo" type="file" accept="image/*"></label>
       <button id="skip" class="plain">Skip</button>`;
     $('#paste').onclick = () => pastePhoto(i);
+    watchBox(i);
     $('#photo').onchange = e => e.target.files[0] && setPhoto(i, e.target.files[0]);
     $('#skip').onclick = () => { skipped.add(i.id); render(); };
   },
@@ -204,7 +235,7 @@ const views = {
       <p>${badges(i)}</p>
       <label>Set status<select id="status"><option value="">Not marked</option><option value="soldout">Sold out</option><option value="retired">Retired</option></select></label>
       <a class="btn" target="_blank" rel="noopener" href="${pictureSearch(i.name)}">See pictures</a>
-      <button id="paste" class="plain">Paste copied picture</button>
+      <button id="paste" class="plain">Paste copied picture</button>${pasteBox}
       <label>Or choose a saved photo<input id="photo" type="file" accept="image/*"></label>
       <button id="hunt" class="${i.hunting ? 'plain' : ''}">${i.hunting ? 'Stop hunting' : 'Hunt for this'}</button>
       <button id="own" class="plain">${i.owned ? 'Not in my collection' : 'I own this'}</button>
@@ -228,6 +259,7 @@ const views = {
     $('#alerted').onclick = () => { i.alertSet = !i.alertSet; save(); render(); };
     $('#photo').onchange = e => e.target.files[0] && setPhoto(i, e.target.files[0]);
     $('#paste').onclick = () => pastePhoto(i);
+    watchBox(i);
     $('#status').value = i.status || '';
     $('#status').onchange = () => { i.status = $('#status').value; i.statusAt = Date.now(); save(); render(); };
     $('#del').onclick = () => {

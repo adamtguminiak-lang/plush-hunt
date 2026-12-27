@@ -11,6 +11,19 @@ function save() {
 }
 save();
 
+// Adds catalog names the phone doesn't have yet. Ids come from the name, so they stay the same.
+const nameKey = n => n.toLowerCase().replace('amuseables', 'amuseable').replace(/[^a-z0-9]/g, '');
+async function loadCatalog() {
+  let names;
+  try { names = (await (await fetch('catalog.json')).json()).names; } catch { return; }
+  const have = new Set([...db.items.map(i => nameKey(i.name)), ...(db.removed || [])]);
+  const added = names.filter(n => !have.has(nameKey(n)))
+    .map(name => ({ id: 'w_' + nameKey(name), name, photo: '', hunting: false, owned: false, checked: '' }));
+  if (!added.length) return;
+  db.items.push(...added);
+  if (save()) render();
+}
+
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const day = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -55,11 +68,12 @@ async function nearbyStores(here) {
 const views = {
   browse() {
     $('#view').innerHTML = `<input id="q" type="search" placeholder="Search your plushies">
-      <div class="grid" id="list"></div>
+      <p class="mute" id="count"></p><div class="grid" id="list"></div>
       <h2>Add a plush</h2><input id="new" placeholder="Name"><button id="add">Add</button>`;
     const draw = () => {
       const q = $('#q').value.toLowerCase();
       const hits = db.items.filter(i => i.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+      $('#count').textContent = `${hits.length} plushies`;
       $('#list').innerHTML = hits.map(i => `<a class="card" href="#item/${i.id}">${pic(i)}<div>${esc(i.name)}</div>
         ${i.owned ? '<span class="tag">Owned</span>' : i.hunting ? '<span class="tag">Hunting</span>' : ''}</a>`).join('') || '<p class="mute">No match. Add it below.</p>';
     };
@@ -76,6 +90,7 @@ const views = {
     const seen = db.sightings.filter(s => s.item === id).sort((a, b) => b.at - a.at);
     const web = (site, label) => `<a class="btn plain" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(`site:${site} jellycat ${i.name}`)}">${label}</a>`;
     $('#view').innerHTML = `${pic(i)}<h2>${esc(i.name)}</h2>
+      <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent('jellycat ' + i.name)}">See pictures</a>
       <label>Add or change photo<input id="photo" type="file" accept="image/*"></label>
       <button id="hunt" class="${i.hunting ? 'plain' : ''}">${i.hunting ? 'Stop hunting' : 'Hunt for this'}</button>
       <button id="own" class="plain">${i.owned ? 'Not in my collection' : 'I own this'}</button>
@@ -110,7 +125,7 @@ const views = {
     };
     $('#del').onclick = () => {
       if (!confirm(`Delete ${i.name} and its sightings?`)) return;
-      db.items = db.items.filter(x => x !== i); db.sightings = db.sightings.filter(s => s.item !== id); save(); location.hash = 'browse';
+      db.removed = [...(db.removed || []), nameKey(i.name)]; db.items = db.items.filter(x => x !== i); db.sightings = db.sightings.filter(s => s.item !== id); save(); location.hash = 'browse';
     };
   },
 
@@ -128,7 +143,7 @@ const views = {
     let choices = [], here = null;
     const opts = [...db.items].sort((a, b) => a.name.localeCompare(b.name))
       .map(i => `<option value="${i.id}" ${i.id === preset ? 'selected' : ''}>${esc(i.name)}</option>`).join('');
-    $('#view').innerHTML = `<label>Plush<select id="what">${opts}</select></label>
+    $('#view').innerHTML = `<label>Plush<input id="find" type="search" placeholder="Type to narrow the list"><select id="what">${opts}</select></label>
       <p class="mute" id="status">Finding your location…</p>
       <label>Store<select id="where"><option value="">Type the name below</option></select></label>
       <input id="typed" placeholder="Store name">
@@ -147,6 +162,11 @@ const views = {
       status.textContent = list.length ? 'Check that the store below is right.'
         : failed ? 'Store lookup failed. Type the store name.' : 'No mapped store here. Type its name and it will be remembered.';
     }
+    const all = [...$('#what').options];
+    $('#find').oninput = () => {
+      const q = $('#find').value.toLowerCase();
+      $('#what').replaceChildren(...all.filter(o => o.text.toLowerCase().includes(q)));
+    };
     $('#retry').onclick = locate; locate();
     $('#ok').onclick = () => {
       const typed = $('#typed').value.trim();
@@ -179,6 +199,7 @@ const views = {
       ${link('https://www.google.com/search?q=site%3Aus.jellycat.com+stockists', 'Find official stockists')}
       ${link('https://www.google.com/search?q=jellycat+official+care+instructions', 'Cleaning and care')}
       ${link('https://www.google.com/maps/search/jellycat+stockist+near+me', 'Shops near me on a map')}
+      <h2>Plush list</h2><p class="mute">Names come from the ${link('https://jellycat-crew.fandom.com/wiki/Master_List', 'Jellycat Crew Wiki master list')} (fan-made, incomplete), shared under ${link('https://creativecommons.org/licenses/by-sa/3.0/', 'CC BY-SA')}. Duplicates and formatting removed.</p>
       <h2>Backup</h2><p class="mute">Your list is stored only on this phone. Save a backup now and then.</p>
       <button id="out">Save backup file</button><label>Restore from backup<input id="in" type="file" accept=".json"></label>
       <p class="mute">Unofficial personal app, not connected to Jellycat. Store data © OpenStreetMap contributors. Finding your store sends your location to OpenStreetMap's Overpass service.</p>`;
@@ -193,7 +214,7 @@ const views = {
         const ok = [data.items, data.stores, data.sightings].every(Array.isArray)
           && [...data.items, ...data.stores, ...data.sightings].every(x => /^\w+$/.test(x.id));
         if (!ok) throw new Error('bad file');
-        if (confirm('Replace everything on this phone with the backup?')) { db = data; save(); location.hash = 'browse'; }
+        if (confirm('Replace everything on this phone with the backup?')) { db = data; save(); location.hash = 'browse'; loadCatalog(); }
       } catch { alert('That is not a Plush Hunt backup.'); }
     };
   }
@@ -220,5 +241,6 @@ function render() {
 }
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 render();
+loadCatalog();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

@@ -24,6 +24,9 @@ const meters = (a, b) => {
 };
 const miles = m => (m / 1609.34).toFixed(1) + ' mi';
 
+// Only https links are opened, including ones restored from a backup.
+const safeLink = s => { try { const u = new URL(String(s).trim()); return u.protocol === 'https:' ? u.href : ''; } catch { return ''; } };
+
 const getPosition = () => new Promise((ok, no) => {
   if (!navigator.geolocation) return no(new Error('no location'));
   navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lon: p.coords.longitude }), no,
@@ -77,11 +80,23 @@ const views = {
       <button id="hunt" class="${i.hunting ? 'plain' : ''}">${i.hunting ? 'Stop hunting' : 'Hunt for this'}</button>
       <button id="own" class="plain">${i.owned ? 'Not in my collection' : 'I own this'}</button>
       <a class="btn" href="#found/${i.id}">I see it in a store</a>
+      <h2>Restock alert</h2>
+      <p class="mute">${i.alertSet ? 'Alert set. Jellycat will email you.' : 'No alert yet. On the Jellycat page, tap “Notify me” and enter your email. Not every plush offers it.'}</p>
+      ${safeLink(i.link) ? `<a class="btn" target="_blank" rel="noopener" href="${esc(safeLink(i.link))}">Open its Jellycat page</a>` : web('us.jellycat.com', 'Find its Jellycat page')}
+      <label>Product page link<input id="link" type="url" inputmode="url" placeholder="Paste the https:// address" value="${esc(i.link)}"></label>
+      <button id="savelink" class="plain">Save link</button>
+      <button id="alerted" class="plain">${i.alertSet ? 'Remove “Alert set”' : 'I signed up for the alert'}</button>
       <h2>Where you've seen it</h2>${seen.map(sightingCard).join('') || '<p class="mute">Nowhere yet.</p>'}
       <h2>Check online</h2>${web('us.jellycat.com', 'Jellycat')}${web('nordstrom.com', 'Nordstrom')}${web('barnesandnoble.com', 'Barnes & Noble')}
       <button id="del" class="plain">Delete this plush</button>`;
     $('#hunt').onclick = () => { i.hunting = !i.hunting; if (i.hunting) i.owned = false; save(); render(); };
     $('#own').onclick = () => { i.owned = !i.owned; if (i.owned) i.hunting = false; save(); render(); };
+    $('#savelink').onclick = () => {
+      const typed = $('#link').value.trim();
+      if (typed && !safeLink(typed)) return alert('Paste the whole address, starting with https://');
+      i.link = safeLink(typed); save(); render();
+    };
+    $('#alerted').onclick = () => { i.alertSet = !i.alertSet; save(); render(); };
     $('#photo').onchange = async e => {
       const file = e.target.files[0]; if (!file) return;
       try {
@@ -102,7 +117,8 @@ const views = {
   hunt() {
     const list = db.items.filter(i => i.hunting).sort((a, b) => (a.checked || 0) - (b.checked || 0));
     $('#view').innerHTML = list.map(i => `<div class="card"><a class="card" href="#item/${i.id}">${esc(i.name)}
-      <div class="mute">${i.checked ? 'Last checked ' + day(i.checked) : 'Not checked yet'}</div></a>
+      <div class="mute">${i.checked ? 'Last checked ' + day(i.checked) : 'Not checked yet'}</div>
+      <span class="tag">${i.alertSet ? 'Alert set' : 'No alert yet'}</span></a>
       <button class="plain" data-check="${i.id}">I checked today</button></div>`).join('')
       || '<p class="mute">Nothing on your hunt list. Open a plush in Browse and tap “Hunt for this”.</p>';
     document.querySelectorAll('[data-check]').forEach(b => b.onclick = () => { item(b.dataset.check).checked = Date.now(); save(); render(); });

@@ -260,7 +260,8 @@ const views = {
       <select id="show"><option value="">All statuses</option><option value="near">Seen near me</option><option value="soldout">Sold out</option><option value="retired">Retired</option></select>
       <button id="near" class="plain">Update my location</button>
       <p class="mute" id="count"></p><div class="grid" id="list"></div>
-      <h2>Add a plush</h2><input id="new" placeholder="Name"><button id="add">Add</button>`;
+      <h2>Add a plush</h2><input id="new" placeholder="Name"><button id="add">Add</button>
+      <h2>Add many at once</h2><textarea id="many" rows="5" placeholder="One name per line"></textarea><button id="addmany" class="plain">Add all</button>`;
     const draw = () => {
       const q = $('#q').value.toLowerCase();
       const want = $('#show').value;
@@ -280,6 +281,20 @@ const views = {
       const name = $('#new').value.trim(); if (!name) return;
       const i = { id: uid(), name, photo: '', hunting: false, owned: false, checked: '' };
       db.items.push(i); if (save()) location.hash = 'item/' + i.id;
+    };
+    $('#addmany').onclick = () => {
+      const have = new Set(db.items.map(i => nameKey(i.name)));
+      let added = 0, known = 0;
+      for (const line of $('#many').value.split('\n')) {
+        const name = line.trim(), key = nameKey(name); if (!key) continue;
+        if (have.has(key)) { known++; continue; }
+        have.add(key); added++;
+        db.removed = (db.removed || []).filter(k => k !== key);
+        db.items.push({ id: uid(), name, photo: '', hunting: false, owned: false, checked: '' });
+      }
+      if (!save()) return;
+      alert(`Added ${added}. Already in your list: ${known}.`);
+      render();
     };
   },
 

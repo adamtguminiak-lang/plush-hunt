@@ -65,6 +65,18 @@ async function nearbyStores(here) {
   return { list: all, failed };
 }
 
+// Shrinks a picture and keeps it on the phone as this plush's thumbnail.
+async function setPhoto(i, file) {
+  try {
+    const bmp = await createImageBitmap(file), k = Math.min(1, 360 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = bmp.width * k; c.height = bmp.height * k;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+    const old = i.photo; i.photo = c.toDataURL('image/jpeg', .7);
+    if (!save()) i.photo = old;
+    render();
+  } catch { alert('That could not be read as a picture.'); }
+}
+
 const views = {
   browse() {
     $('#view').innerHTML = `<input id="q" type="search" placeholder="Search your plushies">
@@ -91,7 +103,8 @@ const views = {
     const web = (site, label) => `<a class="btn plain" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(`site:${site} jellycat ${i.name}`)}">${label}</a>`;
     $('#view').innerHTML = `${pic(i)}<h2>${esc(i.name)}</h2>
       <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent('jellycat ' + i.name)}">See pictures</a>
-      <label>Add or change photo<input id="photo" type="file" accept="image/*"></label>
+      <button id="paste" class="plain">Paste copied picture</button>
+      <label>Or choose a saved photo<input id="photo" type="file" accept="image/*"></label>
       <button id="hunt" class="${i.hunting ? 'plain' : ''}">${i.hunting ? 'Stop hunting' : 'Hunt for this'}</button>
       <button id="own" class="plain">${i.owned ? 'Not in my collection' : 'I own this'}</button>
       <a class="btn" href="#found/${i.id}">I see it in a store</a>
@@ -112,16 +125,17 @@ const views = {
       i.link = safeLink(typed); save(); render();
     };
     $('#alerted').onclick = () => { i.alertSet = !i.alertSet; save(); render(); };
-    $('#photo').onchange = async e => {
-      const file = e.target.files[0]; if (!file) return;
+    $('#photo').onchange = e => e.target.files[0] && setPhoto(i, e.target.files[0]);
+    $('#paste').onclick = async () => {
+      let blob;
       try {
-        const bmp = await createImageBitmap(file), k = Math.min(1, 500 / Math.max(bmp.width, bmp.height));
-        const c = document.createElement('canvas'); c.width = bmp.width * k; c.height = bmp.height * k;
-        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-        const old = i.photo; i.photo = c.toDataURL('image/jpeg', .75);
-        if (!save()) i.photo = old;
-        render();
-      } catch { alert('That file could not be read as a picture.'); }
+        for (const entry of await navigator.clipboard.read()) {
+          const type = entry.types.find(t => t.startsWith('image/'));
+          if (type) { blob = await entry.getType(type); break; }
+        }
+      } catch { return alert('The phone did not allow pasting. Save the picture and use “Choose File” instead.'); }
+      if (!blob) return alert('No picture was copied. In the picture search, press and hold a picture, then tap Copy.');
+      setPhoto(i, blob);
     };
     $('#del').onclick = () => {
       if (!confirm(`Delete ${i.name} and its sightings?`)) return;

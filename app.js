@@ -229,7 +229,30 @@ const kind = i => /bag charm|key ?(ring|chain)/i.test(i.name) ? 'charm' : /\b(ba
   : /\b(book|decoration)\b/i.test(i.name) ? 'other' : 'plush';
 let showKind = 'plush'; // remembered while the app is open
 
+// A store is confirmed once a Jellycat has been logged there.
+const confirmedStores = () => db.stores.filter(s => db.sightings.some(x => x.store === s.id));
+
 const views = {
+  stores() {
+    const draw = () => {
+      const far = s => db.here && s.lat != null ? meters(db.here, s) : Infinity;
+      const list = confirmedStores().sort((a, b) => far(a) - far(b));
+      $('#list').innerHTML = list.map(s => {
+        const seen = db.sightings.filter(x => x.store === s.id && item(x.item)).sort((a, b) => b.at - a.at);
+        return `<div class="card"><strong>${esc(s.name)}</strong>${far(s) < Infinity ? ` <span class="mute">${miles(far(s))}</span>` : ''}
+          <div>${[...new Set(seen.map(x => item(x.item).name))].slice(0, 5).map(esc).join(', ')}</div>
+          <div class="mute">Last seen ${seen[0] ? day(seen[0].at) : ''}</div>${storeLinks(s)}</div>`;
+      }).join('') || '<p class="mute">No confirmed stores yet. Log a plush with “+ Found” and its store appears here.</p>';
+    };
+    $('#view').innerHTML = `<h2>Confirmed Jellycat stores</h2><p class="mute">Only places where you have logged one.</p>
+      <button id="near" class="plain">Sort by distance</button><div id="list"></div>`;
+    draw();
+    $('#near').onclick = async () => {
+      if (!await updateHere()) return alert('Location is unavailable.');
+      if ($('#list')) draw();
+    };
+  },
+
   pictures() {
     const rank = i => i.hunting ? 0 : i.owned ? 1 : 2;
     const missing = db.items.filter(i => !picture(i) && (kind(i) === 'plush' || i.hunting || i.owned));
@@ -341,11 +364,11 @@ const views = {
 
   hunt() {
     const list = db.items.filter(i => i.hunting).sort((a, b) => (a.checked || 0) - (b.checked || 0));
-    $('#view').innerHTML = list.map(i => `<div class="card"><a class="card" href="#item/${i.id}">${esc(i.name)}
+    $('#view').innerHTML = `<a class="btn plain" href="#stores">Confirmed stores near me</a>` + (list.map(i => `<div class="card"><a class="card" href="#item/${i.id}">${esc(i.name)}
       <div class="mute">${i.checked ? 'Last checked ' + day(i.checked) : 'Not checked yet'}</div>
       <span class="tag">${i.alertSet ? 'Alert set' : 'No alert yet'}</span></a>
       <button class="plain" data-check="${i.id}">I checked today</button></div>`).join('')
-      || '<p class="mute">Nothing on your hunt list. Open a plush in Browse and tap “Hunt for this”.</p>';
+      || '<p class="mute">Nothing on your hunt list. Open a plush in Browse and tap “Hunt for this”.</p>');
     document.querySelectorAll('[data-check]').forEach(b => b.onclick = () => { item(b.dataset.check).checked = Date.now(); save(); render(); });
   },
 
@@ -358,20 +381,32 @@ const views = {
       <label>Store<select id="where"><option value="">Type the name below</option></select></label>
       <input id="typed" placeholder="Store name">
       <label>Note<textarea id="note" placeholder="Price, how many, which shelf"></textarea></label>
-      <button id="ok">Save sighting</button><button id="retry" class="plain">Find my location again</button>`;
+      <button id="others" class="plain" hidden>I’m at a new store: show nearby shops</button><button id="ok">Save sighting</button><button id="retry" class="plain">Find my location again</button>`;
     const where = $('#where'), status = $('#status');
+    function fill(list) {
+      choices = list;
+      where.innerHTML = list.map((s, n) => `<option value="${n}">${esc(s.name)} (${Math.round(meters(here, s))} m)</option>`).join('')
+        + '<option value="">Somewhere else (type it)</option>';
+    }
     async function locate() {
       status.textContent = 'Finding your location…';
       try { here = await getPosition(); db.here = here; save(); }
       catch { if (status.isConnected) status.textContent = 'Location is unavailable. Type the store name.'; return; }
+      if (!status.isConnected) return;
+      const known = confirmedStores().filter(s => s.lat != null && meters(here, s) < 250).sort((a, b) => meters(here, a) - meters(here, b));
+      fill(known);
+      $('#others').hidden = false;
+      status.textContent = known.length ? 'Check that the store below is right.'
+        : 'No confirmed Jellycat store here yet. Type its name, or pick from nearby shops.';
+    }
+    $('#others').onclick = async () => {
+      status.textContent = 'Looking up nearby shops…';
       const { list, failed } = await nearbyStores(here);
       if (!status.isConnected) return;
-      choices = list;
-      where.innerHTML = list.map((s, n) => `<option value="${n}">${esc(s.name)} (${Math.round(meters(here, s))} m)</option>`).join('')
-        + '<option value="">Somewhere else (type it)</option>';
-      status.textContent = list.length ? 'Check that the store below is right.'
-        : failed ? 'Store lookup failed. Type the store name.' : 'No mapped store here. Type its name and it will be remembered.';
-    }
+      fill(list);
+      status.textContent = failed ? 'Store lookup failed. Type the store name.'
+        : list.length ? 'These are all nearby shops, not only Jellycat sellers. Pick the one you are in.' : 'No mapped shop here. Type its name.';
+    };
     const all = [...$('#what').options];
     $('#find').oninput = () => {
       const q = $('#find').value.toLowerCase();
@@ -410,7 +445,7 @@ const views = {
       <h2>Jellycat</h2>${link('https://us.jellycat.com/', 'Official US shop')}
       ${link('https://www.google.com/search?q=site%3Aus.jellycat.com+stockists', 'Find official stockists')}
       ${link('https://www.google.com/search?q=jellycat+official+care+instructions', 'Cleaning and care')}
-      ${link('https://www.google.com/maps/search/jellycat+stockist+near+me', 'Shops near me on a map')}
+      <a class="btn" href="#stores">Confirmed stores near me</a>
       <h2>Shared pictures</h2><p class="mute">${images.length} in the images folder, ${db.items.filter(i => imageByKey[nameKey(i.name)]).length} plushies matched.${unmatched.length ? ' No plush matches: ' + esc(unmatched.join(', ')) : ''}</p>
       ${link('https://github.com/adamtguminiak-lang/plush-hunt/upload/main/images', 'Upload pictures to GitHub')}
       <h2>Upload my pictures</h2>
@@ -421,7 +456,7 @@ const views = {
       <h2>Plush list</h2><p class="mute">Names come from the ${link('https://jellycat-crew.fandom.com/wiki/Master_List', 'Jellycat Crew Wiki master list')} (fan-made, incomplete), shared under ${link('https://creativecommons.org/licenses/by-sa/3.0/', 'CC BY-SA')}. Duplicates and formatting removed.</p>
       <h2>Backup</h2><p class="mute">Your list is stored only on this phone. Save a backup now and then.</p>
       <button id="out">Save backup file</button><label>Restore from backup<input id="in" type="file" accept=".json"></label>
-      <p class="mute">Unofficial personal app, not connected to Jellycat. Store data © OpenStreetMap contributors. Finding your store sends your location to OpenStreetMap's Overpass service.</p>`;
+      <p class="mute">Unofficial personal app, not connected to Jellycat. Store data © OpenStreetMap contributors. Showing nearby shops sends your location to OpenStreetMap's Overpass service.</p>`;
     $('#savetoken').onclick = () => {
       const key = $('#token').value.trim(); if (!key) return alert('Paste the access key first.');
       try { localStorage.setItem(TOKEN_KEY, key); } catch { return alert('Could not save the key.'); }

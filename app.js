@@ -91,16 +91,71 @@ async function nearbyStores(here) {
   return { list: all, failed };
 }
 
-// Shrinks a picture and keeps it on the phone as this plush's thumbnail.
+async function shrink(file) {
+  const bmp = await createImageBitmap(file), k = Math.min(1, 360 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = bmp.width * k; c.height = bmp.height * k;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .7);
+}
+
+// Shrinks a picture, keeps it on the phone, and uploads it if an access key is set.
 async function setPhoto(i, file) {
   try {
-    const bmp = await createImageBitmap(file), k = Math.min(1, 360 / Math.max(bmp.width, bmp.height));
-    const c = document.createElement('canvas'); c.width = bmp.width * k; c.height = bmp.height * k;
-    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
-    const old = i.photo; i.photo = c.toDataURL('image/jpeg', .7);
+    const data = await shrink(file), old = i.photo; i.photo = data;
     if (!save()) i.photo = old;
     render();
+    if (token() && i.photo === data) upload(i).catch(e => alert(`Saved on this phone, but not uploaded: ${e.message}`));
   } catch { alert('That could not be read as a picture.'); }
+}
+
+// Uploading to the repository. The key is stored apart from db so backups never include it.
+const TOKEN_KEY = KEY + '.token';
+const token = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } };
+const WHO = { name: 'Plush Hunt', email: 'adamtguminiak-lang@users.noreply.github.com' }; // keeps a real email out of the history
+function toast(text) {
+  let t = $('#toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.append(t); }
+  t.textContent = text; clearTimeout(t.timer); t.timer = setTimeout(() => t.remove(), 4000);
+}
+async function github(file, options = {}) {
+  return fetch(`${IMAGE_LIST}/${encodeURIComponent(file)}`, { ...options, cache: 'no-store',
+    headers: { Authorization: `Bearer ${token()}`, Accept: 'application/vnd.github+json' } });
+}
+async function send(i) {
+  let data = i.photo;
+  if (data.startsWith('https:')) { // pasted as an address: only works if that site lets the app read it
+    try { data = await shrink(await (await fetch(data)).blob()); } catch { throw new Error('that website does not allow copying its picture'); }
+  }
+  const content = data.split(',')[1];
+  const file = images.find(f => fileKey(f) === nameKey(i.name)) || i.name.replace(/[\\/:*?"<>|#%]/g, '').trim() + '.jpg';
+  let res;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const old = await github(file);
+    const sha = old.ok ? (await old.json()).sha : undefined;
+    res = await github(file, { method: 'PUT', body: JSON.stringify({ message: `Add picture for ${i.name}`, content, sha, author: WHO, committer: WHO }) });
+    if (res.status !== 409) break;
+  }
+  if (!res.ok) throw new Error(res.status === 401 ? 'the access key is wrong or expired'
+    : [403, 404].includes(res.status) ? 'the access key is not allowed to change this repository' : `GitHub said ${res.status}`);
+  if (!images.includes(file)) images.push(file);
+  indexImages();
+  try { localStorage.setItem(KEY + '.images', JSON.stringify(images)); } catch {}
+  i.uploaded = file; i.uploadedSize = atob(content).length; save();
+}
+let queue = Promise.resolve(); // one upload at a time, or GitHub rejects them
+function upload(i) {
+  const job = queue.then(() => send(i)).then(() => toast(`Uploaded ${i.name}`));
+  queue = job.catch(() => {});
+  return job;
+}
+// Once the website serves an uploaded picture, the phone's own copy is no longer needed.
+async function freeSpace() {
+  for (const i of db.items.filter(x => x.uploaded && x.photo)) {
+    try {
+      const res = await fetch('images/' + encodeURIComponent(i.uploaded), { cache: 'no-store' });
+      if (res.ok && (await res.blob()).size === i.uploadedSize) { i.photo = ''; save(); }
+    } catch {}
+  }
 }
 
 // Phones put different things on the clipboard for "Copy": the picture itself, its address, or a bit of web page.
@@ -114,7 +169,8 @@ async function usePasted(i, blob, text, html, kinds) {
   if (!url) return alert(`No picture was found in what you copied (${kinds.join(', ') || 'nothing'}). Save the picture and use “Choose File” instead.`);
   if (url.startsWith('data:')) return setPhoto(i, await (await fetch(url)).blob());
   const test = new Image();
-  test.onload = () => { const old = i.photo; i.photo = url; if (!save()) i.photo = old; render(); };
+  test.onload = () => { const old = i.photo; i.photo = url; i.uploaded = ''; if (!save()) i.photo = old; render();
+    if (token()) upload(i).catch(e => alert(`Saved on this phone, but not uploaded: ${e.message}`)); };
   test.onerror = () => alert('You copied a web address, but it does not show a picture. Save the picture and use “Choose File” instead.');
   test.src = url;
 }
@@ -342,10 +398,34 @@ const views = {
       ${link('https://www.google.com/maps/search/jellycat+stockist+near+me', 'Shops near me on a map')}
       <h2>Shared pictures</h2><p class="mute">${images.length} in the images folder, ${db.items.filter(i => imageByKey[nameKey(i.name)]).length} plushies matched.${unmatched.length ? ' No plush matches: ' + esc(unmatched.join(', ')) : ''}</p>
       ${link('https://github.com/adamtguminiak-lang/plush-hunt/upload/main/images', 'Upload pictures to GitHub')}
+      <h2>Upload my pictures</h2>
+      <p class="mute">${token() ? 'On. New pictures upload to your public repository.' : 'Off. Pictures stay on this phone.'} Only upload pictures you’re allowed to share.</p>
+      <label>GitHub access key<input id="token" type="password" autocomplete="off" placeholder="${token() ? 'A key is saved' : 'github_pat_…'}"></label>
+      <button id="savetoken" class="plain">Save key</button>
+      ${token() ? `<button id="sendall">Upload ${db.items.filter(i => i.photo && !i.uploaded).length} pictures on this phone</button><button id="forget" class="plain">Remove key</button>` : ''}
       <h2>Plush list</h2><p class="mute">Names come from the ${link('https://jellycat-crew.fandom.com/wiki/Master_List', 'Jellycat Crew Wiki master list')} (fan-made, incomplete), shared under ${link('https://creativecommons.org/licenses/by-sa/3.0/', 'CC BY-SA')}. Duplicates and formatting removed.</p>
       <h2>Backup</h2><p class="mute">Your list is stored only on this phone. Save a backup now and then.</p>
       <button id="out">Save backup file</button><label>Restore from backup<input id="in" type="file" accept=".json"></label>
       <p class="mute">Unofficial personal app, not connected to Jellycat. Store data © OpenStreetMap contributors. Finding your store sends your location to OpenStreetMap's Overpass service.</p>`;
+    $('#savetoken').onclick = () => {
+      const key = $('#token').value.trim(); if (!key) return alert('Paste the access key first.');
+      try { localStorage.setItem(TOKEN_KEY, key); } catch { return alert('Could not save the key.'); }
+      render();
+    };
+    if (token()) {
+      $('#forget').onclick = () => { localStorage.removeItem(TOKEN_KEY); render(); };
+      $('#sendall').onclick = async () => {
+        const button = $('#sendall'), list = db.items.filter(i => i.photo && !i.uploaded);
+        button.disabled = true;
+        let done = 0; const failed = []; let reason = '';
+        for (const i of list) {
+          button.textContent = `Uploading ${done + failed.length + 1} of ${list.length}…`;
+          try { await upload(i); done++; } catch (e) { failed.push(i.name); reason = e.message; if (/access key/.test(reason)) break; }
+        }
+        alert(`Uploaded ${done}.` + (failed.length ? ` Not uploaded: ${failed.slice(0, 5).join(', ')} (${reason}).` : ''));
+        if (location.hash === '#more') render();
+      };
+    }
     $('#out').onclick = () => {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(db)], { type: 'application/json' }));
@@ -387,5 +467,6 @@ indexImages();
 render();
 loadCatalog();
 loadImages();
+freeSpace();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

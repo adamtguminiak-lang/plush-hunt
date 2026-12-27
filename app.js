@@ -35,7 +35,27 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const day = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const item = id => db.items.find(i => i.id === id);
 const store = id => db.stores.find(s => s.id === id);
-const pic = i => i.photo ? `<img class="pic" src="${esc(i.photo)}" alt="">` : '<div class="pic">🧸</div>';
+// Shared pictures live in the repository's images folder, one file per plush, named after it.
+// A photo you added on this phone wins over the shared one.
+const IMAGE_LIST = 'https://api.github.com/repos/adamtguminiak-lang/plush-hunt/contents/images';
+let images = []; // file names, remembered for when GitHub can't be reached
+try { images = JSON.parse(localStorage.getItem(KEY + '.images')) || []; } catch {}
+let imageByKey = {};
+const fileKey = f => nameKey(f.replace(/\.[^.]+$/, ''));
+const indexImages = () => { imageByKey = Object.fromEntries(images.map(f => [fileKey(f), 'images/' + encodeURIComponent(f)])); };
+async function loadImages() {
+  try {
+    const res = await fetch(IMAGE_LIST);
+    if (!res.ok) return;
+    const next = (await res.json()).map(f => f.name).filter(f => /\.(jpe?g|png|webp|gif)$/i.test(f));
+    if (String(next) === String(images)) return;
+    images = next; indexImages();
+    localStorage.setItem(KEY + '.images', JSON.stringify(images));
+    if (!['#found', '#pictures'].some(h => location.hash.startsWith(h))) render();
+  } catch {}
+}
+const picture = i => i.photo || imageByKey[nameKey(i.name)] || '';
+const pic = i => picture(i) ? `<img class="pic" loading="lazy" src="${esc(picture(i))}" alt="">` : '<div class="pic">🧸</div>';
 const meters = (a, b) => {
   const r = x => x * Math.PI / 180;
   const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lon - a.lon) / 2) ** 2;
@@ -126,7 +146,7 @@ let showKind = 'plush'; // remembered while the app is open
 const views = {
   pictures() {
     const rank = i => i.hunting ? 0 : i.owned ? 1 : 2;
-    const missing = db.items.filter(i => !i.photo && (kind(i) === 'plush' || i.hunting || i.owned));
+    const missing = db.items.filter(i => !picture(i) && (kind(i) === 'plush' || i.hunting || i.owned));
     const queue = missing.filter(i => !skipped.has(i.id)).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     const i = queue[0];
     if (!i) {
@@ -279,6 +299,8 @@ const views = {
   },
 
   more() {
+    const names = new Set(db.items.map(i => nameKey(i.name)));
+    const unmatched = images.filter(f => !names.has(fileKey(f)));
     const link = (url, label) => `<a class="btn plain" target="_blank" rel="noopener" href="${url}">${label}</a>`;
     $('#view').innerHTML = `<h2>Online restock alerts</h2>
       ${link('https://jellyrestock.app/', 'Plushy')}${link('https://www.typa.app/brands/jellycat', 'TYPA')}
@@ -286,6 +308,8 @@ const views = {
       ${link('https://www.google.com/search?q=site%3Aus.jellycat.com+stockists', 'Find official stockists')}
       ${link('https://www.google.com/search?q=jellycat+official+care+instructions', 'Cleaning and care')}
       ${link('https://www.google.com/maps/search/jellycat+stockist+near+me', 'Shops near me on a map')}
+      <h2>Shared pictures</h2><p class="mute">${images.length} in the images folder, ${db.items.filter(i => imageByKey[nameKey(i.name)]).length} plushies matched.${unmatched.length ? ' No plush matches: ' + esc(unmatched.join(', ')) : ''}</p>
+      ${link('https://github.com/adamtguminiak-lang/plush-hunt/upload/main/images', 'Upload pictures to GitHub')}
       <h2>Plush list</h2><p class="mute">Names come from the ${link('https://jellycat-crew.fandom.com/wiki/Master_List', 'Jellycat Crew Wiki master list')} (fan-made, incomplete), shared under ${link('https://creativecommons.org/licenses/by-sa/3.0/', 'CC BY-SA')}. Duplicates and formatting removed.</p>
       <h2>Backup</h2><p class="mute">Your list is stored only on this phone. Save a backup now and then.</p>
       <button id="out">Save backup file</button><label>Restore from backup<input id="in" type="file" accept=".json"></label>
@@ -327,7 +351,9 @@ function render() {
   views[view](arg);
 }
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+indexImages();
 render();
 loadCatalog();
+loadImages();
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

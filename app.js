@@ -77,9 +77,47 @@ async function setPhoto(i, file) {
   } catch { alert('That could not be read as a picture.'); }
 }
 
+async function pastePhoto(i) {
+  let blob;
+  try {
+    for (const entry of await navigator.clipboard.read()) {
+      const type = entry.types.find(t => t.startsWith('image/'));
+      if (type) { blob = await entry.getType(type); break; }
+    }
+  } catch { return alert('The phone did not allow pasting. Save the picture and use “Choose File” instead.'); }
+  if (!blob) return alert('No picture was copied. In the picture search, press and hold a picture, then tap Copy.');
+  setPhoto(i, blob);
+}
+
+const pictureSearch = name => `https://www.google.com/search?tbm=isch&q=${encodeURIComponent('jellycat ' + name)}`;
+const skipped = new Set(); // plushies passed over until the app is reopened
+
 const views = {
+  pictures() {
+    const rank = i => i.hunting ? 0 : i.owned ? 1 : 2;
+    const missing = db.items.filter(i => !i.photo);
+    const queue = missing.filter(i => !skipped.has(i.id)).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    const i = queue[0];
+    if (!i) {
+      $('#view').innerHTML = missing.length
+        ? `<p>You skipped the last ${missing.length}.</p><button id="again">Go through skipped ones</button>`
+        : '<p>Every plush has a picture.</p>';
+      if (missing.length) $('#again').onclick = () => { skipped.clear(); render(); };
+      return;
+    }
+    $('#view').innerHTML = `<p class="mute">${missing.length} still need a picture</p><h2>${esc(i.name)}</h2>
+      ${i.hunting ? '<span class="tag">Hunting</span>' : i.owned ? '<span class="tag">Owned</span>' : ''}
+      <a class="btn" target="_blank" rel="noopener" href="${pictureSearch(i.name)}">1. See pictures</a>
+      <button id="paste">2. Paste copied picture</button>
+      <label>Or choose a saved photo<input id="photo" type="file" accept="image/*"></label>
+      <button id="skip" class="plain">Skip</button>`;
+    $('#paste').onclick = () => pastePhoto(i);
+    $('#photo').onchange = e => e.target.files[0] && setPhoto(i, e.target.files[0]);
+    $('#skip').onclick = () => { skipped.add(i.id); render(); };
+  },
+
   browse() {
-    $('#view').innerHTML = `<input id="q" type="search" placeholder="Search your plushies">
+    $('#view').innerHTML = `<a class="btn plain" href="#pictures">Add pictures</a><input id="q" type="search" placeholder="Search your plushies">
       <p class="mute" id="count"></p><div class="grid" id="list"></div>
       <h2>Add a plush</h2><input id="new" placeholder="Name"><button id="add">Add</button>`;
     const draw = () => {
@@ -102,7 +140,7 @@ const views = {
     const seen = db.sightings.filter(s => s.item === id).sort((a, b) => b.at - a.at);
     const web = (site, label) => `<a class="btn plain" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(`site:${site} jellycat ${i.name}`)}">${label}</a>`;
     $('#view').innerHTML = `${pic(i)}<h2>${esc(i.name)}</h2>
-      <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent('jellycat ' + i.name)}">See pictures</a>
+      <a class="btn" target="_blank" rel="noopener" href="${pictureSearch(i.name)}">See pictures</a>
       <button id="paste" class="plain">Paste copied picture</button>
       <label>Or choose a saved photo<input id="photo" type="file" accept="image/*"></label>
       <button id="hunt" class="${i.hunting ? 'plain' : ''}">${i.hunting ? 'Stop hunting' : 'Hunt for this'}</button>
@@ -126,17 +164,7 @@ const views = {
     };
     $('#alerted').onclick = () => { i.alertSet = !i.alertSet; save(); render(); };
     $('#photo').onchange = e => e.target.files[0] && setPhoto(i, e.target.files[0]);
-    $('#paste').onclick = async () => {
-      let blob;
-      try {
-        for (const entry of await navigator.clipboard.read()) {
-          const type = entry.types.find(t => t.startsWith('image/'));
-          if (type) { blob = await entry.getType(type); break; }
-        }
-      } catch { return alert('The phone did not allow pasting. Save the picture and use “Choose File” instead.'); }
-      if (!blob) return alert('No picture was copied. In the picture search, press and hold a picture, then tap Copy.');
-      setPhoto(i, blob);
-    };
+    $('#paste').onclick = () => pastePhoto(i);
     $('#del').onclick = () => {
       if (!confirm(`Delete ${i.name} and its sightings?`)) return;
       db.removed = [...(db.removed || []), nameKey(i.name)]; db.items = db.items.filter(x => x !== i); db.sightings = db.sightings.filter(s => s.item !== id); save(); location.hash = 'browse';
@@ -250,7 +278,7 @@ function sightingCard(x) {
 function render() {
   const [name, arg] = location.hash.slice(1).split('/');
   const view = views[name] ? name : 'browse';
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + view));
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.hash === '#' + (view === 'pictures' ? 'browse' : view)));
   views[view](arg);
 }
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });

@@ -118,10 +118,15 @@ async function updateHere() {
   try { db.here = await getPosition(); save(); return true; } catch { return false; }
 }
 
+// What sort of item this is, judged from its name. Order matters: a bag charm is not a bag.
+const kind = i => /bag charm|key ?(ring|chain)/i.test(i.name) ? 'charm' : /\b(bag|backpack|purse|pouch)\b/i.test(i.name) ? 'bag'
+  : /\b(book|decoration)\b/i.test(i.name) ? 'other' : 'plush';
+let showKind = 'plush'; // remembered while the app is open
+
 const views = {
   pictures() {
     const rank = i => i.hunting ? 0 : i.owned ? 1 : 2;
-    const missing = db.items.filter(i => !i.photo);
+    const missing = db.items.filter(i => !i.photo && (kind(i) === 'plush' || i.hunting || i.owned));
     const queue = missing.filter(i => !skipped.has(i.id)).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     const i = queue[0];
     if (!i) {
@@ -144,6 +149,7 @@ const views = {
 
   browse() {
     $('#view').innerHTML = `<a class="btn plain" href="#pictures">Add pictures</a><input id="q" type="search" placeholder="Search your plushies">
+      <select id="kind"><option value="plush">Plushies only</option><option value="charm">Bag charms and keychains</option><option value="bag">Bags and backpacks</option><option value="other">Books and decorations</option><option value="">Everything</option></select>
       <select id="show"><option value="">All statuses</option><option value="near">Seen near me</option><option value="soldout">Sold out</option><option value="retired">Retired</option></select>
       <button id="near" class="plain">Update my location</button>
       <p class="mute" id="count"></p><div class="grid" id="list"></div>
@@ -151,11 +157,13 @@ const views = {
     const draw = () => {
       const q = $('#q').value.toLowerCase();
       const want = $('#show').value;
-      const hits = db.items.filter(i => i.name.toLowerCase().includes(q) && (!want || status(i)[want])).sort((a, b) => a.name.localeCompare(b.name));
-      $('#count').textContent = `${hits.length} plushies`;
+      const hits = db.items.filter(i => i.name.toLowerCase().includes(q) && (!want || status(i)[want]) && (!showKind || kind(i) === showKind)).sort((a, b) => a.name.localeCompare(b.name));
+      $('#count').textContent = `${hits.length} items`;
       $('#list').innerHTML = hits.map(i => `<a class="card" href="#item/${i.id}">${pic(i)}<div>${esc(i.name)}</div>
         ${badges(i)} ${i.owned ? '<span class="tag">Owned</span>' : i.hunting ? '<span class="tag">Hunting</span>' : ''}</a>`).join('') || '<p class="mute">No match. Add it below.</p>';
     };
+    $('#kind').value = showKind;
+    $('#kind').onchange = () => { showKind = $('#kind').value; draw(); };
     $('#q').oninput = draw; $('#show').onchange = draw; draw();
     $('#near').onclick = async () => {
       if (!await updateHere()) return alert('Location is unavailable.');

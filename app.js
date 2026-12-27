@@ -13,9 +13,15 @@ save();
 
 // Adds catalog names the phone doesn't have yet. Ids come from the name, so they stay the same.
 const nameKey = n => n.toLowerCase().replace('amuseables', 'amuseable').replace(/[^a-z0-9]/g, '');
+const retiredYears = {}; // filled from the catalog
 async function loadCatalog() {
   let names;
-  try { names = (await (await fetch('catalog.json')).json()).names; } catch { return; }
+  try {
+    const data = await (await fetch('catalog.json')).json();
+    names = data.names;
+    for (const [n, year] of Object.entries(data.retired || {})) retiredYears[nameKey(n)] = year;
+    render();
+  } catch { return; }
   const have = new Set([...db.items.map(i => nameKey(i.name)), ...(db.removed || [])]);
   const added = names.filter(n => !have.has(nameKey(n)))
     .map(name => ({ id: 'w_' + nameKey(name), name, photo: '', hunting: false, owned: false, checked: '' }));
@@ -92,6 +98,26 @@ async function pastePhoto(i) {
 const pictureSearch = name => `https://www.google.com/search?tbm=isch&q=${encodeURIComponent('jellycat ' + name)}`;
 const skipped = new Set(); // plushies passed over until the app is reopened
 
+const NEAR_METERS = 25 * 1609.34, RECENT_MS = 30 * 86400000;
+
+// What we know about a plush. "Near you" comes only from your own recent sightings.
+function status(i) {
+  const near = db.here && db.sightings
+    .filter(x => x.item === i.id && Date.now() - x.at < RECENT_MS && x.at > (i.status === 'soldout' ? i.statusAt : 0))
+    .filter(x => { const s = store(x.store); return s && s.lat != null && meters(db.here, s) < NEAR_METERS; })
+    .sort((a, b) => b.at - a.at)[0];
+  const year = retiredYears[nameKey(i.name)];
+  return { near, retired: !!year || i.status === 'retired', year, soldout: !near && i.status === 'soldout' };
+}
+function badges(i) {
+  const s = status(i), tag = (cls, text) => `<span class="tag ${cls}">${text}</span>`;
+  return [s.near && tag('good', 'Seen near you ' + day(s.near.at)), s.retired && tag('gone', 'Retired' + (s.year ? ' ' + s.year : '')),
+    s.soldout && tag('gone', 'Sold out')].filter(Boolean).join(' ') || tag('', 'Status unknown');
+}
+async function updateHere() {
+  try { db.here = await getPosition(); save(); return true; } catch { return false; }
+}
+
 const views = {
   pictures() {
     const rank = i => i.hunting ? 0 : i.owned ? 1 : 2;
@@ -118,16 +144,23 @@ const views = {
 
   browse() {
     $('#view').innerHTML = `<a class="btn plain" href="#pictures">Add pictures</a><input id="q" type="search" placeholder="Search your plushies">
+      <select id="show"><option value="">All statuses</option><option value="near">Seen near me</option><option value="soldout">Sold out</option><option value="retired">Retired</option></select>
+      <button id="near" class="plain">Update my location</button>
       <p class="mute" id="count"></p><div class="grid" id="list"></div>
       <h2>Add a plush</h2><input id="new" placeholder="Name"><button id="add">Add</button>`;
     const draw = () => {
       const q = $('#q').value.toLowerCase();
-      const hits = db.items.filter(i => i.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+      const want = $('#show').value;
+      const hits = db.items.filter(i => i.name.toLowerCase().includes(q) && (!want || status(i)[want])).sort((a, b) => a.name.localeCompare(b.name));
       $('#count').textContent = `${hits.length} plushies`;
       $('#list').innerHTML = hits.map(i => `<a class="card" href="#item/${i.id}">${pic(i)}<div>${esc(i.name)}</div>
-        ${i.owned ? '<span class="tag">Owned</span>' : i.hunting ? '<span class="tag">Hunting</span>' : ''}</a>`).join('') || '<p class="mute">No match. Add it below.</p>';
+        ${badges(i)} ${i.owned ? '<span class="tag">Owned</span>' : i.hunting ? '<span class="tag">Hunting</span>' : ''}</a>`).join('') || '<p class="mute">No match. Add it below.</p>';
     };
-    $('#q').oninput = draw; draw();
+    $('#q').oninput = draw; $('#show').onchange = draw; draw();
+    $('#near').onclick = async () => {
+      if (!await updateHere()) return alert('Location is unavailable.');
+      if ($('#q')) draw();
+    };
     $('#add').onclick = () => {
       const name = $('#new').value.trim(); if (!name) return;
       const i = { id: uid(), name, photo: '', hunting: false, owned: false, checked: '' };
@@ -140,6 +173,8 @@ const views = {
     const seen = db.sightings.filter(s => s.item === id).sort((a, b) => b.at - a.at);
     const web = (site, label) => `<a class="btn plain" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(`site:${site} jellycat ${i.name}`)}">${label}</a>`;
     $('#view').innerHTML = `${pic(i)}<h2>${esc(i.name)}</h2>
+      <p>${badges(i)}</p>
+      <label>Set status<select id="status"><option value="">Not marked</option><option value="soldout">Sold out</option><option value="retired">Retired</option></select></label>
       <a class="btn" target="_blank" rel="noopener" href="${pictureSearch(i.name)}">See pictures</a>
       <button id="paste" class="plain">Paste copied picture</button>
       <label>Or choose a saved photo<input id="photo" type="file" accept="image/*"></label>
@@ -165,6 +200,8 @@ const views = {
     $('#alerted').onclick = () => { i.alertSet = !i.alertSet; save(); render(); };
     $('#photo').onchange = e => e.target.files[0] && setPhoto(i, e.target.files[0]);
     $('#paste').onclick = () => pastePhoto(i);
+    $('#status').value = i.status || '';
+    $('#status').onchange = () => { i.status = $('#status').value; i.statusAt = Date.now(); save(); render(); };
     $('#del').onclick = () => {
       if (!confirm(`Delete ${i.name} and its sightings?`)) return;
       db.removed = [...(db.removed || []), nameKey(i.name)]; db.items = db.items.filter(x => x !== i); db.sightings = db.sightings.filter(s => s.item !== id); save(); location.hash = 'browse';
@@ -194,7 +231,7 @@ const views = {
     const where = $('#where'), status = $('#status');
     async function locate() {
       status.textContent = 'Finding your location…';
-      try { here = await getPosition(); }
+      try { here = await getPosition(); db.here = here; save(); }
       catch { if (status.isConnected) status.textContent = 'Location is unavailable. Type the store name.'; return; }
       const { list, failed } = await nearbyStores(here);
       if (!status.isConnected) return;
